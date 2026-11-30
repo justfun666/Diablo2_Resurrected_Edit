@@ -12,7 +12,7 @@ const int MAX_SOCKETS = 7;	//物品最大孔数，多于6个可能会导致游�
 BOOL CheckCharName(const CString & name);
 
 //编解码人物姓名，CString <--> UTF8
-CString DecodeCharName(const BYTE * name);
+CString DecodeCharName(const BYTE * name, size_t maxLen = 16);
 CStringA EncodeCharName(const CString & name);
 
 //Ear
@@ -142,6 +142,9 @@ struct CTypeSpecificInfo
 	CPropertyList			stPropertyList;			//属性列表
 	MayExist<CPropertyList> apSetProperty[5];		//套装属性列表，每个列表是否存在由(aHasSetPropList[i] == TRUE)决定
 	MayExist<CPropertyList>	stRuneWordPropertyList;	//符文之语属性列表，if bRuneWord == TRUE
+	BYTE					rotwDurBit = 0;			// RotW 3.2: unknown bit after durability
+	BYTE					rotwChestStackable = 0;	// RotW 3.2: chest_stackable bit after property list
+	BYTE					rotwStashAmount = 0;	// RotW 3.2: amount if chest_stackable
 	//Functions:
 	explicit CTypeSpecificInfo(const CItemMetaData * meta = 0);
 	std::pair<int, int> Sockets() const;	//return: {base sockets, ext sockets}
@@ -167,6 +170,11 @@ struct CItemInfo
 													//20230131：之前为3个DWORD（未测试），现在改成4个DWORD（已测试）
 	MayExist<CTypeSpecificInfo>		pTpSpInfo;		//如果bSimple == FALSE，则此结构存在
 	BYTE							iPad;			//D2R里Simple物品最后的补偿
+	BYTE							bSimpleSockets = 0;	// D2R: simple items still carry the socket-count field (1 bit)
+	BYTE							rotwChestStackable = 0;	// RotW 3.2: chest_stackable bit (all items)
+	BYTE							rotwStashAmount = 0;	// RotW 3.2: amount when chest_stackable == 1
+	DWORD							rotwIscPad = 0;	// RotW 3.2: extra bits after isc simple item
+	BOOL							bRotwIscPad = FALSE;
 	//Functions:
 	explicit CItemInfo(const CItemMetaData * meta = 0);
 	const CItemMetaData * ReadData(CInBitsStream & bs, DWORD version, BOOL bSimple, BOOL bRuneWord, BOOL bPersonalized, BOOL bSocketed);
@@ -239,6 +247,7 @@ struct CD2Item
 	int Gems() const { return (pItemInfo.exist() ? pItemInfo->Gems() : 0); }
 	int Sockets() const { return (bSocketed && pItemInfo.exist() ? pItemInfo->Sockets() : 0); }	//物品的孔数总和（包括属性增加的孔）
 	CString ItemName() const;
+	CString BaseName() const;	//基础名(不含前后缀/品质), 语言库缺词条时用内置名兜底
 	int GemIndexMax() const;	//镶嵌宝石位置索引最大值，没有返回-1
 	BOOL IsBox() const { return pItemInfo.exist() && pItemInfo->IsBox(); }	//是否赫拉迪卡方块
 	BOOL HasPropertyList() const { return pItemInfo.exist() && pItemInfo->pTpSpInfo.exist(); }

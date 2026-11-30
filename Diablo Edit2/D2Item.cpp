@@ -50,13 +50,20 @@ BOOL CheckCharName(const CString& name) {
 	//return FALSE;
 }
 
-CString DecodeCharName(const BYTE* name) {
+CString DecodeCharName(const BYTE* name, size_t maxLen) {
 	ASSERT(name);
-	int len = MultiByteToWideChar(CP_UTF8, 0, (LPCCH)name, -1, NULL, 0);
+	// 存档里的名字域不一定有结尾 0，直接按 -1 长度交给 MultiByteToWideChar 会越界读，
+	// 这里先限定最大长度，避免读到边界外导致访问违例。
+	size_t n = 0;
+	while (n < maxLen && name[n])
+		++n;
+	if (n == 0)
+		return L"";
+	int len = MultiByteToWideChar(CP_UTF8, 0, (LPCCH)name, (int)n, NULL, 0);
 	if (len <= 0) return L"";
 	CString ret;
 	wchar_t* buf = ret.GetBuffer(len);
-	if (buf) MultiByteToWideChar(CP_UTF8, 0, (LPCCH)name, -1, buf, len);
+	if (buf) MultiByteToWideChar(CP_UTF8, 0, (LPCCH)name, (int)n, buf, len);
 	ret.ReleaseBuffer();
 	return ret;
 }
@@ -435,9 +442,11 @@ void CTypeSpecificInfo::ReadData(CInBitsStream& bs, DWORD version, BOOL bHasDef,
 		if (iMaxDurability)
 			bs >> bits(iCurDur, 9);
 	}
+	if (IsRotW(version))
+		bs >> bits(rotwDurBit, 1);	// RotW 3.2: unknown bit after durability
 	if (bSocketed) {
 		bs >> bits(iSocket, 4);
-		if (iSocket < 1) iSocket = 1;
+		// 保留原始值: 上游曾强制 <1 改成 1, 那会把无孔物品改成 1 孔(写回时篡改存档)
 	}
 	if (bIsStacked)	//
 		bs >> bits(iQuantity, 9);
@@ -462,6 +471,8 @@ void CTypeSpecificInfo::WriteData(COutBitsStream& bs, DWORD version, BOOL bHasDe
 		if (iMaxDurability)
 			bs << bits(iCurDur, 9);
 	}
+	if (IsRotW(version))
+		bs << bits(rotwDurBit, 1);	// RotW 3.2: unknown bit after durability
 	if (bSocketed)
 		bs << bits(iSocket, 4);
 	if (bIsStacked)
@@ -477,6 +488,7 @@ void CTypeSpecificInfo::WriteData(COutBitsStream& bs, DWORD version, BOOL bHasDe
 				apSetProperty[i]->WriteData(bs,version);
 	if (bRuneWord)	//有符文之语属性
 		stRuneWordPropertyList->WriteData(bs, version);
+	// RotW 的 chest_stackable 位已上移到 CItemInfo 层统一读写(简单物品也有)
 }
 
 pair<int, int> CTypeSpecificInfo::Sockets() const {
@@ -519,13 +531,29 @@ CItemInfo::CItemInfo(const CItemMetaData* meta) {
 
 const CItemMetaData* CItemInfo::ReadData(CInBitsStream& bs, DWORD version, BOOL bSimple, BOOL bRuneWord, BOOL bPersonalized, BOOL bSocketed) {
 	const BOOL isD2R = IsD2R(version);
-	for (auto& b : sTypeName)
+	const DWORD dbgBit = bs.BytePos() * 8 + bs.BitPos();
+	for (auto& b : sTypeName) {
 		if (isD2R)
 			b = g_huffmanTree.readData(bs);
 		else
 			bs >> bits(b, 8);
+	}
 	auto pItemData = ::theApp.ItemMetaData(dwTypeID);
+	if (::GetEnvironmentVariableW(L"D2ITEM_DEBUG", NULL, 0) > 0) {
+		fprintf(stderr, "[item] bit=%u simple=%d code=%c%c%c%c meta=%s",
+			dbgBit, (int)bSimple, sTypeName[0], sTypeName[1], sTypeName[2], sTypeName[3],
+			pItemData ? "yes" : "NO");
+		if (pItemData)
+			fprintf(stderr, " mSimple=%d iPadBits=%u pad=%u IsStacked=%d HasDef=%d HasDur=%d",
+				(int)pItemData->Simple, pItemData->iPadBits, (unsigned)pItemData->iPad,
+				(int)pItemData->IsStacked, (int)pItemData->HasDef, (int)pItemData->HasDur);
+		fprintf(stderr, "\n");
+	}
 	if (!pItemData) {	//本程序不能识别此物品
+		if (::GetEnvironmentVariableW(L"D2ITEM_DEBUG", NULL, 0) > 0)
+			fprintf(stderr, "[UNKNOWN] bit=%u simple=%d code=%c%c%c%c (0x%02x 0x%02x 0x%02x 0x%02x)\n",
+				dbgBit, (int)bSimple, sTypeName[0], sTypeName[1], sTypeName[2], sTypeName[3],
+				(BYTE)sTypeName[0], (BYTE)sTypeName[1], (BYTE)sTypeName[2], (BYTE)sTypeName[3]);
 		if (IsNameValid()) {
 			throw CSFormat(::theApp.MsgBoxInfo(6), sTypeName[0], sTypeName[1], sTypeName[2], sTypeName[3]);
 		}
@@ -540,10 +568,16 @@ const CItemMetaData* CItemInfo::ReadData(CInBitsStream& bs, DWORD version, BOOL 
 			bPersonalized,
 			pItemData->HasMonsterID,
 			pItemData->SpellId);
+	else if (IsD2R(version))
+		// D2R: even simple items carry the socket-count field (1 bit for simple,
+		// 3 bits inside CExtItemInfo for the others). Missing it shifted every
+		// following item (e.g. Stamina Potion -> garbage code "  cd").
+		bs >> bits(bSimpleSockets, 1);
 	//特殊物品类型的额外数据
 	if (IsGold())	//gld 的数量域
 		pGold.ensure().ReadData(bs);
-	bs >> bHasRand;
+	if (!bSimple)	// D2R 的 simple 物品没有 realm-data(timestamp) 位
+		bs >> bHasRand;
 	if (!bSimple) {
 		if (bHasRand)
 			for (auto& i : pTimeStampFlag.ensure())
@@ -564,6 +598,18 @@ const CItemMetaData* CItemInfo::ReadData(CInBitsStream& bs, DWORD version, BOOL 
 		// https://github.com/daidodo/diablo_edit/issues/13
 		bs >> bits(iPad, pItemData->iPadBits);
 	}
+	else if (IsRotW(version) && bSimple && sTypeName[0] == 'i' && sTypeName[1] == 's' && sTypeName[2] == 'c') {
+		// RotW 3.2: identify scroll consumes extra padding (empirically verified).
+		bRotwIscPad = TRUE;
+		bs >> bits(rotwIscPad, 7);	// 加上前面的 1 bit 孔数, 合计 8 bit
+	}
+	if (IsRotW(version)) {
+		// RotW 3.2: EVERY item (simple included) ends with a chest_stackable bit
+		// (and an 8-bit amount when set). Gems/potions in the shared stash use it.
+		bs >> bits(rotwChestStackable, 1);
+		if (rotwChestStackable)
+			bs >> bits(rotwStashAmount, 8);
+	}
 	return pItemData;
 }
 
@@ -582,10 +628,13 @@ void CItemInfo::WriteData(COutBitsStream& bs, const CItemMetaData& itemData, DWO
 			bPersonalized,
 			itemData.HasMonsterID,
 			itemData.SpellId);
+	else if (IsD2R(version))
+		bs << bits(bSimpleSockets, 1);
 	//特殊物品类型的额外数据
 	if (IsGold())	//gld 的数量域
 		pGold->WriteData(bs);
-	bs << bHasRand;
+	if (!bSimple)
+		bs << bHasRand;
 	if (bHasRand)
 		for (auto i : pTimeStampFlag)
 			if (bs.Good())
@@ -602,6 +651,18 @@ void CItemInfo::WriteData(COutBitsStream& bs, const CItemMetaData& itemData, DWO
 	}
 	else if (isD2R && itemData.iPadBits > 0)
 		bs << bits(iPad, itemData.iPadBits);	// padding
+	if (IsRotW(version) && bSimple && sTypeName[0] == 'i' && sTypeName[1] == 's' && sTypeName[2] == 'c')
+	{
+		// RotW 3.2: isc(鉴定卷轴) 后固定带填充。
+		// 必须按存档版本无条件写回：若是从 0x63 的 .d2i 导入的物品，
+		// bRotwIscPad 为 FALSE，少写会让后面所有物品错位。
+		bs << bits(rotwIscPad, 7);	// 对称: 前面的 1 bit 孔数 + 这里 7 bit
+	}
+	if (IsRotW(version)) {
+		bs << bits(rotwChestStackable, 1);
+		if (rotwChestStackable)
+			bs << bits(rotwStashAmount, 8);
+	}
 }
 
 BOOL CItemInfo::IsNameValid() const {
@@ -643,10 +704,27 @@ CD2Item::CD2Item(DWORD type) {
 	}
 }
 
+CString CD2Item::BaseName() const {
+	const CItemMetaData & meta = MetaData();
+	// RotW 3.2 新增物品(baseName 非空)在 language.dat 里没有词条，
+	// NameIndex 只能填 0，直接用会显示成列表第一个名字(Elixir)，
+	// 所以这里必须优先用内置名。所有显示路径都要走这个函数。
+	if (meta.sBuiltinName)
+		return CString(meta.sBuiltinName);
+	CString s = ::theApp.ItemName(meta.NameIndex);
+	if (s.IsEmpty()) {
+		// 最后兜底: 物品码本身(4 字符, 可能尾随空格, 需先转成 C 字符串)
+		char code[5] = { 0 };
+		::memcpy(code, meta.sTypeName, 4);
+		s = CString(CA2W(code, 936)).Trim();
+	}
+	return s;
+}
+
 CString CD2Item::ItemName() const {
 	if (bEar)	//耳朵
 		return CSFormat(::theApp.ItemSuspendUI(10), CString(pEar->sEarName));
-	__Tokens name{ ::theApp.ItemName(MetaData().NameIndex) };
+	__Tokens name{ BaseName() };
 	if (!bSimple) {
 		ASSERT(pItemInfo->pExtItemInfo.exist());
 		auto& extInfo = *pItemInfo->pExtItemInfo;
@@ -701,13 +779,15 @@ int CD2Item::GemIndexMax() const {
 }
 
 void CD2Item::ReadData(CInBitsStream& bs, DWORD version) {
+	DWORD dbgStart = bs.BytePos() * 8 + bs.BitPos();
 	bs >> wMajic;
 	if (wMajic != 0x4D4A) {
 		bs.SeekBack(sizeof wMajic);
 		wMajic = 0x4D4A;
 	}
 	bs >> dwVersion;
-	if (!IsValidVersion(dwVersion)) {
+	bool dbgHasVer = IsValidVersion(dwVersion);
+	if (!dbgHasVer) {
 		bs.SeekBack(sizeof dwVersion);
 		dwVersion = version;
 	}
@@ -747,6 +827,10 @@ void CD2Item::ReadData(CInBitsStream& bs, DWORD version) {
 	else 		//这是一个物品,但是也可能为"ear "
 		pItemData = pItemInfo.ensure().ReadData(bs, dwVersion, bSimple, bRuneWord, bPersonalized, bSocketed);
 	ASSERT(pItemData);
+	if (::GetEnvironmentVariableW(L"D2ITEM_DEBUG", NULL, 0) > 0 && pItemInfo.exist())
+		fprintf(stderr, "[end ] code=%c%c%c%c endbit=%u chest=%d amt=%d\n",
+			pItemInfo->sTypeName[0], pItemInfo->sTypeName[1], pItemInfo->sTypeName[2], pItemInfo->sTypeName[3],
+			bs.BytePos() * 8 + bs.BitPos(), (int)pItemInfo->rotwChestStackable, (int)pItemInfo->rotwStashAmount);
 	bs.AlignByte();
 	aGemItems.resize(Gems());
 	for (auto& item : aGemItems)
@@ -770,7 +854,7 @@ void CD2Item::WriteData(COutBitsStream& bs, DWORD version) const {
 			<< bits(iUNKNOWN_01, 3)
 			<< bIdentified
 			<< bits(iUNKNOWN_02, 3)
-			<< BOOL(FALSE)		// Always reset bDisabled
+			<< bDisabled		// Preserve original flag (was: always reset to FALSE, which changes save bytes)
 			<< bits(iUNKNOWN_10, 2)
 			<< bSocketed
 			<< bUNKNOWN_03
@@ -828,6 +912,7 @@ void CD2Item::WriteFile(CFile& file) const {
 
 void CItemList::ReadData(CInBitsStream& bs, DWORD version) {
 	WORD nItems;
+	DWORD dbgListStart = bs.BytePos() * 8 + bs.BitPos();
 	bs >> wMajic >> nItems;
 	if (wMajic != 0x4D4A)
 		throw ::theApp.MsgBoxInfo(17);

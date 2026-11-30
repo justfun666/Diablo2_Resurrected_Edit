@@ -269,3 +269,27 @@ __pycache__/
 /Diablo Edit2/DlgPrefixSuffix.cpp.bak
 /history
 /参考资料
+
+# RotW branch: direct-MSVC build output and local diagnostics
+/build/
+*.exe
+*.exp
+*.ilk
+*.pdb
+*.tlog
+/Diablo Edit2/*.manifest
+!/Diablo Edit2/DiabloEdit2.manifest
+/Diablo Edit2/err.txt
+/Diablo Edit2/out.txt
+/Diablo Edit2/save.d2s
+
+# 隐私：角色存档、个人备份与本地测试数据绝不入库/进 Release
+*.d2s
+*.d2i
+*.d2s.rt
+!tools/**/*.d2s
+*原始备份*
+*修复后的存档*
+/local/
+/tmp/
+*.log

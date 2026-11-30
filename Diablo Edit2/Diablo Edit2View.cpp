@@ -264,20 +264,149 @@ void CDiabloEdit2View::LoadText()
 	Invalidate();
 }
 
+// 读取失败时给出可读的原因：CFileException 是“以指针形式”抛出的，
+// 原来的 catch(const CString&) 接不住，会一路逃出消息处理函数导致程序闪退。
+static CString DescribeFileError(const CString & path, DWORD cause, LONG ioError) {
+	CString why;
+	switch (cause) {
+	case CFileException::fileNotFound:	why = _T("文件不存在"); break;
+	case CFileException::badPath:		why = _T("路径无效"); break;
+	case CFileException::accessDenied:	why = _T("没有访问权限（文件可能只读或被游戏/杀毒软件占用）"); break;
+	case CFileException::sharingViolation:	why = _T("文件被其他程序占用"); break;
+	case CFileException::diskFull:		why = _T("磁盘空间不足"); break;
+	case CFileException::hardIO:		why = _T("硬件/IO 错误"); break;
+	case CFileException::tooManyOpenFiles:	why = _T("打开的文件过多"); break;
+	default:							why.Format(_T("未知错误(%ld)"), ioError); break;
+	}
+	CString msg;
+	msg.Format(_T("无法访问存档：\n%s\n\n%s"), (LPCWSTR)path, (LPCWSTR)why);
+	return msg;
+}
+
 BOOL CDiabloEdit2View::ReadD2sFile(const CString & path) {
 	try {
 		m_Character.ReadFile(path);
+		return TRUE;
 	} catch (const CString & msg) {
 		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+	} catch (CFileException * e) {
+		const CString msg = DescribeFileError(path, e->m_cause, e->m_lOsError);
+		e->Delete();
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+	} catch (CException * e) {
+		e->Delete();
+		MessageBox(_T("读取存档时发生异常，文件可能已损坏。"), ::theApp.MsgError(), MB_ICONERROR);
+	} catch (const std::exception & e) {
+		CString msg;
+		msg.Format(_T("读取存档时发生异常：%hs"), e.what());
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+	} catch (...) {
+		MessageBox(_T("读取存档时发生未知异常。"), ::theApp.MsgError(), MB_ICONERROR);
+	}
+	return FALSE;
+}
+
+BOOL CDiabloEdit2View::LoadCharacter(const CString & path) {
+	m_sPathName = path;
+	if (!ReadD2sFile(path)) {
+		m_sPathName.Empty();
 		return FALSE;
 	}
+	for (int i = 0; i < m_nTabPageCount; ++i)
+		m_dlgTabPage[i]->UpdateUI(m_Character);
+	m_sTitle = m_Character.name();
+	GetDocument()->SetTitle(m_sTitle);
+	GetDocument()->SetPathName(m_sPathName);
 	return TRUE;
 }
 
 BOOL CDiabloEdit2View::WriteD2sFile(const CString & path) {
+	// 先写到临时文件并回读校验，确认写出的存档能被正确解析、关键字段一致后，
+	// 才覆盖目标文件。这样即使还有未知的写盘点，也不会把原存档毁掉。
+	//
+	// 注意：CFile 抛的是 CFileException*（指针），只 catch CString 会让异常一路
+	// 逃出消息处理函数，表现为“点保存后程序直接消失”。这里必须全类型兜住。
+	CString tmp = path;
+	tmp += _T(".tmp");
+	BOOL bOk = FALSE;
 	try {
-		m_Character.WriteFile(path);
+		m_Character.WriteFile(tmp);
+		bOk = TRUE;
 	} catch (const CString & msg) {
+		::DeleteFile(tmp);
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (CFileException * e) {
+		const CString msg = DescribeFileError(tmp, e->m_cause, e->m_lOsError);
+		e->Delete();
+		::DeleteFile(tmp);
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (CException * e) {
+		e->Delete();
+		::DeleteFile(tmp);
+		MessageBox(_T("保存失败：写文件时发生异常。"), ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (const std::exception & e) {
+		CString msg;
+		msg.Format(_T("保存失败：%hs"), e.what());
+		::DeleteFile(tmp);
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (...) {
+		::DeleteFile(tmp);
+		MessageBox(_T("保存失败：发生未知异常。"), ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	}
+	if (!bOk || ::GetFileAttributes(tmp) == INVALID_FILE_ATTRIBUTES) {
+		::DeleteFile(tmp);
+		MessageBox(_T("保存失败：临时文件没有生成，请检查存档目录是否可写。"),
+			::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	}
+	try {
+		CD2S_Struct check;
+		check.ReadFile(tmp);
+		if (check.dwVersion != m_Character.dwVersion ||
+			check.charClass != m_Character.charClass ||
+			check.charLevel != m_Character.charLevel ||
+			check.name() != m_Character.name() ||
+			check.ItemList.vItems.size() != m_Character.ItemList.vItems.size()) {
+			::DeleteFile(tmp);
+			MessageBox(_T("保存校验失败：写出的存档回读结果与原数据不一致，已放弃覆盖原文件。"),
+				::theApp.MsgError(), MB_ICONERROR);
+			return FALSE;
+		}
+	} catch (const CString & msg) {
+		::DeleteFile(tmp);
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (CFileException * e) {
+		const CString msg = DescribeFileError(tmp, e->m_cause, e->m_lOsError);
+		e->Delete();
+		::DeleteFile(tmp);
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (CException * e) {
+		e->Delete();
+		::DeleteFile(tmp);
+		MessageBox(_T("保存校验失败：回读临时文件时发生异常。"), ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	} catch (...) {
+		::DeleteFile(tmp);
+		MessageBox(_T("保存校验失败：回读临时文件时发生未知异常。"), ::theApp.MsgError(), MB_ICONERROR);
+		return FALSE;
+	}
+	// 目标文件可能带只读属性，先去掉再覆盖，否则 MoveFileEx 会失败
+	const DWORD attr = ::GetFileAttributes(path);
+	if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+		::SetFileAttributes(path, attr & ~FILE_ATTRIBUTE_READONLY);
+	if (!::MoveFileEx(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+		const DWORD err = ::GetLastError();
+		::DeleteFile(tmp);
+		CString msg;
+		msg.Format(_T("无法写入目标存档（错误码 %lu）。\n文件可能正被游戏或杀毒软件占用，请关闭后重试。"),
+			(unsigned long)err);
 		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
 		return FALSE;
 	}
@@ -286,23 +415,49 @@ BOOL CDiabloEdit2View::WriteD2sFile(const CString & path) {
 
 void CDiabloEdit2View::OnFileSave()
 {
-	if(m_sTitle.GetLength() > 0 && GatherAllData()){
-		if(m_sPathName.GetLength()){
-			if(m_sTitle.MakeLower() == m_Character.name().MakeLower() ||
-				MessageBox(::theApp.MsgBoxInfo(9), ::theApp.MsgWarning(), MB_YESNO | MB_ICONWARNING) == IDYES)
-			{
-				WriteD2sFile(m_sPathName);
-				GetDocument()->SetTitle(m_sTitle = m_Character.name());
-			}
-		}else{
-			CFileDialog save_as(FALSE, 0, m_Character.name() + _T(".d2s"), OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST, _T("Diablo II Character(*.d2s)|*.d2s|All File(*.*)|*.*||"));
-			if(save_as.DoModal() == IDOK){
-				m_sPathName = save_as.GetPathName();
-				WriteD2sFile(m_sPathName);
-				GetDocument()->SetTitle(m_sTitle = m_Character.name());
-				GetDocument()->SetPathName(m_sPathName);
+	// 防止连点：上一次保存还在进行时，忽略重复的保存命令
+	static BOOL s_bSaving = FALSE;
+	if (s_bSaving)
+		return;
+	if (m_sTitle.GetLength() == 0)
+		return;
+	// 任何异常都不允许逃出消息处理函数
+	try {
+		if (GatherAllData()) {
+			if (m_sPathName.GetLength()) {
+				if (m_sTitle.MakeLower() == m_Character.name().MakeLower() ||
+					MessageBox(::theApp.MsgBoxInfo(9), ::theApp.MsgWarning(), MB_YESNO | MB_ICONWARNING) == IDYES)
+				{
+					s_bSaving = TRUE;
+					const BOOL ok = WriteD2sFile(m_sPathName);
+					s_bSaving = FALSE;
+					if (ok)
+						GetDocument()->SetTitle(m_sTitle = m_Character.name());
+				}
+			} else {
+				CFileDialog save_as(FALSE, 0, m_Character.name() + _T(".d2s"), OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST, _T("Diablo II Character(*.d2s)|*.d2s|All File(*.*)|*.*||"));
+				if (save_as.DoModal() == IDOK) {
+					m_sPathName = save_as.GetPathName();
+					s_bSaving = TRUE;
+					const BOOL ok = WriteD2sFile(m_sPathName);
+					s_bSaving = FALSE;
+					if (ok) {
+						GetDocument()->SetTitle(m_sTitle = m_Character.name());
+						GetDocument()->SetPathName(m_sPathName);
+					}
+				}
 			}
 		}
+	} catch (const CString & msg) {
+		s_bSaving = FALSE;
+		MessageBox(msg, ::theApp.MsgError(), MB_ICONERROR);
+	} catch (CException * e) {
+		s_bSaving = FALSE;
+		e->Delete();
+		MessageBox(_T("保存失败：发生异常。"), ::theApp.MsgError(), MB_ICONERROR);
+	} catch (...) {
+		s_bSaving = FALSE;
+		MessageBox(_T("保存失败：发生未知异常。"), ::theApp.MsgError(), MB_ICONERROR);
 	}
 }
 

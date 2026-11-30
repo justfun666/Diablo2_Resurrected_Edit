@@ -157,7 +157,11 @@ struct CD2S_Struct
 	void ReadData(CInBitsStream& bs);
 	void ReadFile(const CString& path);
 	void WriteFile(const CString& path) const;
-	CString name() const { return DecodeCharName(IsPtr24AndAbove(dwVersion) ? NamePTR : Name); }
+	CString name() const {
+		return IsPtr24AndAbove(dwVersion)
+			? DecodeCharName(NamePTR, sizeof NamePTR)
+			: DecodeCharName(Name, sizeof Name);
+	}
 	void name(const CString& name);
 	BOOL HasCorpse() const { return stCorpse.HasCorpse(); }
 	BOOL HasMercenary() const { return IsD2R(dwVersion) ? (dwMercControl != 0) : (wMercName > 0); }
@@ -222,8 +226,12 @@ public:
 	WORD	wMercType;			//雇佣兵类型
 	DWORD	dwMercExp;			//雇佣兵经验
 	BYTE	unkown7[0x4C];
+	// 3.2 RotW: 0x30 extra bytes inserted after unkown7
+	BYTE	unkown7RotW[0x30];
 	BYTE	NamePTR[0x40];		//PTR2.4人物名字，UTF8编码，占用16个字符
 	DWORD	unkown8;
+	// 3.2 RotW: 0x24 extra bytes inserted after unkown8, before quest info
+	BYTE	unkown8RotW[0x24];
 
 	CQuestInfo		QuestInfo;		//任务完成信息,总长0x12A
 	CWaypoints		Waypoints;		//小站信息
@@ -234,4 +242,5 @@ public:
 	CCorpse			stCorpse;		//尸体
 	CMercenary		stMercenary;	//雇佣兵
 	CGolem			stGolem;		//Golem
+	std::vector<BYTE>	rotwDemonTail;	// RotW 3.2: raw demon section bytes (preserved verbatim)
 };

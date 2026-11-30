@@ -230,9 +230,14 @@ void CD2S_Struct::ReadData(CInBitsStream& bs) {
 	bs >> dwCRC;
 	if (!::ValidateCrc(bs.Data(), dwCRC, offCrc))	//校验CRC，会修改bs数据内容
 		throw ::theApp.MsgBoxInfo(11);
-	bs >> dwWeaponSet
-		>> Name
-		>> charType
+	bs >> dwWeaponSet;
+	if (IsRotW(dwVersion)) {
+		// 3.2 removed this field entirely: do not consume any bytes here.
+		::ZeroMemory(Name, sizeof Name);
+	} else {
+		bs >> Name;
+	}
+	bs >> charType
 		>> charTitle
 		>> unkown1
 		>> charClass
@@ -257,9 +262,12 @@ void CD2S_Struct::ReadData(CInBitsStream& bs) {
 		>> wMercName
 		>> wMercType
 		>> dwMercExp
-		>> unkown7
-		>> NamePTR
-		>> unkown8;
+		>> unkown7;
+	if (IsRotW(dwVersion))
+		bs >> unkown7RotW;
+	bs >> NamePTR >> unkown8;
+	if (IsRotW(dwVersion))
+		bs >> unkown8RotW;
 	QuestInfo.ReadData(bs);
 	Waypoints.ReadData(bs);
 	bs >> NPC;
@@ -267,9 +275,14 @@ void CD2S_Struct::ReadData(CInBitsStream& bs) {
 	Skills.ReadData(bs);
 	ItemList.ReadData(bs, dwVersion);
 	stCorpse.ReadData(bs, dwVersion);
-	if (isExpansion()) {
+	if (isExpansion() || IsRotW(dwVersion)) {
 		stMercenary.ReadData(bs, HasMercenary(), dwVersion);
 		stGolem.ReadData(bs, dwVersion);
+	}
+	if (IsRotW(dwVersion)) {
+		// RotW 3.2: demon companion section. Preserve raw bytes verbatim so edits
+		// never corrupt the game's new save fields.
+		bs >> rotwDemonTail;
 	}
 	bs.AlignByte();
 	if (!bs.Good() || bs.DataSize() != bs.BytePos())
@@ -284,9 +297,10 @@ BOOL CD2S_Struct::WriteData(COutBitsStream& bs) const {
 	bs << DWORD(0);			//data size
 	const DWORD offCrc = bs.BytePos();
 	bs << DWORD(0)			//CRC
-		<< dwWeaponSet
-		<< Name
-		<< charType
+		<< dwWeaponSet;
+	if (!IsRotW(dwVersion))
+		bs << Name;			// 3.2 removed this field entirely
+	bs << charType
 		<< charTitle
 		<< unkown1
 		<< charClass
@@ -311,9 +325,12 @@ BOOL CD2S_Struct::WriteData(COutBitsStream& bs) const {
 		<< wMercName
 		<< wMercType
 		<< dwMercExp
-		<< unkown7
-		<< NamePTR
-		<< unkown8;
+		<< unkown7;
+	if (IsRotW(dwVersion))
+		bs << unkown7RotW;
+	bs << NamePTR << unkown8;
+	if (IsRotW(dwVersion))
+		bs << unkown8RotW;
 	QuestInfo.WriteData(bs);
 	Waypoints.WriteData(bs);
 	bs << NPC;
@@ -321,10 +338,12 @@ BOOL CD2S_Struct::WriteData(COutBitsStream& bs) const {
 	Skills.WriteData(bs);
 	ItemList.WriteData(bs, dwVersion);
 	stCorpse.WriteData(bs, dwVersion);
-	if (isExpansion()) {
+	if (isExpansion() || IsRotW(dwVersion)) {
 		stMercenary.WriteData(bs, HasMercenary(), dwVersion);
 		stGolem.WriteData(bs, dwVersion);
 	}
+	if (IsRotW(dwVersion))
+		bs << rotwDemonTail;
 	bs.AlignByte();
 	//Data size
 	bs << offset_value(offSize, bs.BytePos());
@@ -342,5 +361,6 @@ void CD2S_Struct::name(const CString& name) {
 	BYTE* dest = isPtr24 ? NamePTR : Name;
 	int destLen = isPtr24 ? sizeof NamePTR : sizeof Name;
 	::ZeroMemory(dest, destLen);
-	::CopyMemory(dest, utf8, min(utf8.GetLength(), destLen));
+	// 留一个字节给结尾 0，避免名字塞满整个域后没有终止符
+	::CopyMemory(dest, utf8, min(utf8.GetLength(), destLen - 1));
 }

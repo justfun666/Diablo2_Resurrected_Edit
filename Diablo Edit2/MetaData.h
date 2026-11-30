@@ -14,6 +14,7 @@ struct CItemMetaData
 	};
 	WORD PicIndex = 0;		//物品在Bitmap资源中相对第一个图片的索引偏移
 	WORD NameIndex = 0;		//物品在ItemName列表中的名字索引
+	const wchar_t * sBuiltinName = nullptr;	//语言库缺词条时的内置显示名(RotW 新增物品用)
 	BYTE Equip = 0;			//4 bits,物品可穿戴的位置,
 							//	0	不可穿戴
 							//	1	头

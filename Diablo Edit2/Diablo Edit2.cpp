@@ -14,6 +14,7 @@
 #include "../Generate Data/compress_quicklz.h"
 
 #include <string>
+#include <deque>
 #include <fstream>
 #include <sstream>
 #include <streambuf>
@@ -176,6 +177,20 @@ BOOL CDiabloEdit2App::InitInstance()
 	AddDocTemplate(pDocTemplate);
 
 
+	// --open=<存档路径> : 启动后直接打开指定存档（便于命令行/自动化使用）
+	static CString sOpenPath;
+	{
+		CString cmd(m_lpCmdLine ? m_lpCmdLine : L"");
+		if (cmd.Left(7) == _T("--open=")) {
+			sOpenPath = cmd.Mid(7);
+			if (sOpenPath.GetLength() >= 2 &&
+				sOpenPath[0] == _T('"') && sOpenPath[sOpenPath.GetLength() - 1] == _T('"'))
+				sOpenPath = sOpenPath.Mid(1, sOpenPath.GetLength() - 2);
+			sOpenPath.Trim();
+			m_lpCmdLine[0] = 0;	// 让 MFC 按“新建空文档”处理，避免把该参数当作文件名
+		}
+	}
+
 	// 分析标准 shell 命令、DDE、打开文件操作的命令行
 	CCommandLineInfo cmdInfo;
 	ParseCommandLine(cmdInfo);
@@ -198,6 +213,13 @@ BOOL CDiabloEdit2App::InitInstance()
 	::GetModuleFileName(0,path,1024);
 	m_sAppPath = ExtractFilePath(path);
 
+	if (sOpenPath.GetLength()) {
+		CMainFrame* pFrame = DYNAMIC_DOWNCAST(CMainFrame, m_pMainWnd);
+		CDiabloEdit2View* pView = pFrame ? DYNAMIC_DOWNCAST(CDiabloEdit2View, pFrame->GetActiveView()) : NULL;
+		if (pView)
+			pView->LoadCharacter(sOpenPath);
+	}
+
 	return TRUE;
 }
 
@@ -206,6 +228,45 @@ int CDiabloEdit2App::ExitInstance() {
 	AfxOleTerm(FALSE);
 
 	return CWinApp::ExitInstance();
+}
+
+// 兜底处理：消息处理函数里逃出来的 CException（最典型的是存档只读/被占用导致的
+// CFileException）不再让进程直接闪退，而是给用户一个明确提示。
+LRESULT CDiabloEdit2App::ProcessWndProcException(CException* e, const MSG* pMsg) {
+	static DWORD s_dwLastReport = 0;
+	CString msg;
+	if (e) {
+		if (e->IsKindOf(RUNTIME_CLASS(CFileException))) {
+			CFileException* fe = static_cast<CFileException*>(e);
+			CString fname = fe->m_strFileName;
+			CString why;
+			switch (fe->m_cause) {
+			case CFileException::accessDenied:		why = _T("没有访问权限（存档可能只读或被占用）"); break;
+			case CFileException::sharingViolation:	why = _T("文件被其他程序占用（请先关闭游戏）"); break;
+			case CFileException::fileNotFound:		why = _T("文件不存在"); break;
+			case CFileException::badPath:			why = _T("路径无效"); break;
+			case CFileException::diskFull:			why = _T("磁盘空间不足"); break;
+			default:								why.Format(_T("文件错误(%ld)"), fe->m_lOsError); break;
+			}
+			if (fname.GetLength())
+				msg.Format(_T("操作存档失败：\n%s\n\n%s"), (LPCWSTR)fname, (LPCWSTR)why);
+			else
+				msg.Format(_T("操作存档失败：\n%s"), (LPCWSTR)why);
+		} else {
+			TCHAR buf[256] = { 0 };
+			e->GetErrorMessage(buf, _countof(buf));
+			msg.Format(_T("发生异常：%s"), buf);
+		}
+		e->Delete();
+	} else {
+		msg = _T("发生未知异常。");
+	}
+	const DWORD now = ::GetTickCount();
+	if (m_pMainWnd && ::IsWindow(m_pMainWnd->GetSafeHwnd()) && now - s_dwLastReport > 2000) {
+		s_dwLastReport = now;
+		m_pMainWnd->MessageBox(msg, MsgError(), MB_ICONERROR);
+	}
+	return 0;
 }
 
 template<typename T,class Array>
@@ -474,6 +535,141 @@ BOOL CDiabloEdit2App::ReadItemRes(void) {
 		// store
 		sections.back().push_back(item);
 		idMap[item.dwTypeID] = make_pair(sections.size() - 1, sections.back().size() - 1);
+	}
+	// ---- RotW 3.2 (3.2.92777 / Warlock) 新增物品 ----
+	// 上游 itemdata.dat 是 2022 年的数据, 缺 33 个 RotW 物品。缺元数据会让
+	// CD2Item::ReadData 抛"不能识别的物品代码", 或者在位流里读错位数导致整包错位。
+	// 这里按类别从同类物品克隆结构, 再覆盖每个物品自己的字段。
+	//
+	// 关键点(踩过的坑, 改动务必保持):
+	// 1) NameIndex 只能是 0(语言库无词条), 所以必须给 sBuiltinName, 否则显示成
+	//    语言库第 0 项 "Elixir" —— 这就是"物品识别不对"的直接原因。
+	// 2) sBuiltinName 指向的内存必须长期有效: 不能用 CA2W(x) 直接取 m_psz(临时对象
+	//    析构即悬垂), 这里改为从静态池分配。
+	// 3) Range 不是十进制, 而是 (宽<<4)|高 —— 与 itemdata.txt 里 "22"/"13" 的写法
+	//    一致(那是形如 0x22 的 BCD)。直接写 22 会被解析成 宽1 高6。
+	// 4) wa*/cs2 的字段不能照抄克隆源: wa* 属 "Any Armor"(有防御+耐久),
+	//    cs2 属 "Charm"(必须保留 IsCharm, 否则少读 wCharm 12 bits 整包错位),
+	//    cjw 是宝石(IsGem), 其余 xa*/ua*/um* 是无防御无耐久的杂物。
+	{
+		struct NewItemDef {
+			const char* code;      // 3 字符物品码(不足补空格)
+			const char* name;      // 内置英文名
+			const char* cloneFrom; // 结构克隆源(4 字符)
+			int w, h;              // 背包占格宽/高
+			int equip;             // 0=不可穿戴 4=武器/盾
+			BOOL hasDef, hasDur;
+			BOOL isCharm, isGem;
+		};
+		// 15 件术士典籍(Grimoire = 第二手盾): 有防御值 + 耐久, 可装备
+		static const NewItemDef kGrimoire[] = {
+			{"wa1", "Old Book",               "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa2", "Tome",                   "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa3", "Codex",                  "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa4", "Compendium",             "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa5", "Grimoire",               "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa6", "Burnt Text",             "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa7", "Dark Tome",              "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa8", "Dark Codex",             "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wa9", "Possessed Compendium",   "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"waa", "Possessed Grimoire",     "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wab", "Forgotten Volume",       "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wac", "Occult Tome",            "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wad", "Occult Codex",           "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"wae", "Blasphemous Compendium", "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+			{"waf", "Blasphemous Grimoire",   "buc ", 2, 2, 4, TRUE, TRUE,  FALSE, FALSE},
+		};
+		// 世界石碎片 / Uber 召唤与升级材料 / 珠宝 / 大符: 不可穿戴, 无防御无耐久
+		static const NewItemDef kMisc[] = {
+			{"xa1", "Western Worldstone Shard",  "toa ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"xa2", "Eastern Worldstone Shard",  "toa ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"xa3", "Southern Worldstone Shard", "toa ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"xa4", "Deep Worldstone Shard",     "toa ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"xa5", "Northern Worldstone Shard", "toa ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"ua1", "Uber Ancient Summon Material Act 1", "jew ", 1, 2, 0, FALSE, FALSE, FALSE, FALSE},
+			{"ua2", "Uber Ancient Summon Material Act 2", "jew ", 1, 2, 0, FALSE, FALSE, FALSE, FALSE},
+			{"ua3", "Uber Ancient Summon Material Act 3", "jew ", 1, 2, 0, FALSE, FALSE, FALSE, FALSE},
+			{"ua4", "Uber Ancient Summon Material Act 4", "jew ", 1, 2, 0, FALSE, FALSE, FALSE, FALSE},
+			{"ua5", "Uber Ancient Summon Material Act5",  "jew ", 1, 2, 0, FALSE, FALSE, FALSE, FALSE},
+			{"um1", "Uber Ancient Upgrade Material Fire",      "jew ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"um2", "Uber Ancient Upgrade Material Poison",    "jew ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"um3", "Uber Ancient Upgrade Material Cold",      "jew ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"um4", "Uber Ancient Upgrade Material Physical",  "jew ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"um5", "Uber Ancient Upgrade Material Lightning", "jew ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			{"um6", "Uber Ancient Upgrade Material Magic",     "jew ", 1, 1, 0, FALSE, FALSE, FALSE, FALSE},
+			// cs2 = Crafted Sunder Charm: 属大符(Grand Charm)尺寸 1x3。
+			// 注意 IsCharm 保持 FALSE: bCharm 的 12 bit 只在 iQuality==2(normal) 分支存在,
+			// 而 cs2 实际是 crafted(品质 8), 该分支不会走到。设成 TRUE 会让编辑器在
+			// normal 品质下多写 12 bit —— 那是权威解析器(d2runewizard/d2s)不读的位,
+			// 写出去等于篡改存档。宁可少写未知位。
+			{"cs2", "Crafted Sunder Charm", "cm3 ", 1, 3, 0, FALSE, FALSE, FALSE, FALSE},
+			// cjw = Colossal Jewel: 可镶嵌
+			{"cjw", "Colossal Jewel",       "jew ", 1, 1, 0, FALSE, FALSE, FALSE, TRUE},
+		};
+		// 内置名的静态字符串池: 保证 sBuiltinName 指向的内存在进程生命周期内有效。
+		// 用 deque 而不是 vector —— 元素地址稳定, 扩容不会让已保存的指针悬垂。
+		static std::deque<CStringW> s_newItemNames;
+		auto addNew = [&](const NewItemDef& d) {
+			// 物品码补齐到 4 字符(与 itemdata.txt 的写法一致, 空格填充)
+			char code4[4] = { ' ', ' ', ' ', ' ' };
+			const size_t n = ::strlen(d.code);
+			::memcpy(code4, d.code, n < 4 ? n : 3);
+			DWORD id;
+			::memcpy(&id, code4, 4);
+			if (idMap.find(id) != idMap.end())
+				return;					// 已存在(旧数据已含), 不覆盖
+			DWORD srcId;
+			::memcpy(&srcId, d.cloneFrom, 4);
+			auto it = idMap.find(srcId);
+			if (it == idMap.end())
+				return;					// 克隆源缺失(不应发生), 宁可跳过也不写坏位流
+			CItemMetaData m = sections[it->second.first][it->second.second];
+			::memcpy(m.sTypeName, code4, 4);
+			s_newItemNames.push_back(CStringW(CA2W(d.name, CP_UTF8)));
+			m.sBuiltinName = s_newItemNames.back();		// 指向稳定池, 生命周期安全
+			m.NameIndex = 0;			// 语言库无词条
+			// ---- 图片修正: 用 RotW 真实典籍图标(来自 maxroll D2 Planner 的游戏内图标) ----
+			// wa* 是术士典籍(Grimoire/书), 但克隆源 buc 是 Buckler(盾牌), 直接继承
+			// PicIndex 会显示成盾 —— 这就是"Old Book 显示成盾"的原因。
+			// 5 种书种各用一张真实图标(3 个品质 tier 共用同种书图, 与游戏一致)。
+			// PicIndex = 资源ID - IDB_BITMAP0(149)。新图资源 ID 478..482 -> PicIndex 329..333。
+			//   329 RotW_OldBook / 330 RotW_Tome / 331 RotW_Codex
+			//   332 RotW_Compendium / 333 RotW_Grimoire
+			if (d.code[0] == 'w' && d.code[1] == 'a') {
+				int pic = 0;
+				switch (d.code[2]) {
+				case '1': case '6': case 'b': pic = 329; break;	// Old Book / Burnt Text / Forgotten Volume
+				case '2': case '7': case 'c': pic = 330; break;	// Tome / Dark Tome / Occult Tome
+				case '3': case '8': case 'd': pic = 331; break;	// Codex / Dark Codex / Occult Codex
+				case '4': case '9': case 'e': pic = 332; break;	// Compendium / Possessed / Blasphemous
+				case '5': case 'a': case 'f': pic = 333; break;	// Grimoire / Possessed / Blasphemous
+				}
+				if (pic) m.PicIndex = (WORD)pic;
+			}
+			m.Simple = FALSE;			// 这些都是非 simple(带 CExtItemInfo)
+			m.Range = (BYTE)(((d.w & 0xF) << 4) | (d.h & 0xF));	// BCD: 高4位宽, 低4位高
+			m.Equip = (BYTE)d.equip;
+			m.HasDef = d.hasDef;
+			m.HasDur = d.hasDur;
+			m.IsStacked = FALSE;		// RotW 新物品均无数量域
+			m.HasMonsterID = FALSE;
+			m.IsCharm = d.isCharm;		// cs2 保持 FALSE: crafted 品质下没有 charm 的 12 bit
+			m.SpellId = 0;
+			m.IsUnique = FALSE;
+			m.IsCraft = FALSE;
+			m.IsGem = d.isGem;
+			m.Damage1Min = m.Damage1Max = 0;
+			m.Damage2Min = m.Damage2Max = 0;
+			m.iPadBits = 0;				// 未经验证的填充位一律不读, 避免位流错位
+			m.iPad = 0;
+			UINT section = (UINT)it->second.first;
+			sections[section].push_back(m);
+			idMap[id] = make_pair(section, sections[section].size() - 1);
+		};
+		for (const auto& d : kGrimoire)
+			addNew(d);
+		for (const auto& d : kMisc)
+			addNew(d);
 	}
 	sections.swap(m_vItemMetaData);
 	idMap.swap(m_mIdToMetaData);

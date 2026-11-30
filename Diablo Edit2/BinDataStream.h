@@ -62,6 +62,7 @@ public:
 	}
 	DWORD DataSize() const { return data_.size(); }
 	DWORD BytePos() const{return bytes_;}
+	DWORD BitPos() const {return bits_;}
 	bool Good() const { return !bad_; }
 	std::vector<BYTE> & Data() { return data_; }	//返回可修改的数据，主要用于CRC校验
 	void ReadFile(CFile & cf) {

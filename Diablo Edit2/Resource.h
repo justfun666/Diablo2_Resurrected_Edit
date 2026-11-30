@@ -344,6 +344,11 @@
 #define IDB_BITMAP320                   475
 #define IDB_BITMAP321                   476
 #define IDB_BITMAP322                   477
+#define IDB_BITMAP323                     478
+#define IDB_BITMAP324                     479
+#define IDB_BITMAP325                     480
+#define IDB_BITMAP326                     481
+#define IDB_BITMAP327                     482
 #define IDC_TAB1                        995
 #define IDC_DATETIMEPICKER1             996
 #define IDC_RADIO1                      997

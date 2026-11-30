@@ -148,6 +148,7 @@ END_MESSAGE_MAP()
 void CDlgCharBasicInfo::UpdateUI(const CD2S_Struct& character)
 {
 	switch (character.dwVersion) {
+		case 0x69:m_sVersion = _T("3.2 RotW"); break;
 		case 0x63:m_sVersion = _T("PTR2.5"); break;
 		case 0x62:m_sVersion = _T("PTR2.4"); break;
 		case 0x61:m_sVersion = _T("Resurrected"); break;
@@ -158,6 +159,10 @@ void CDlgCharBasicInfo::UpdateUI(const CD2S_Struct& character)
 		case 0x47:m_sVersion = _T("1.00-1.06"); break;
 		default:m_sVersion = ::theApp.MsgUnknown();
 	}
+	// RotW(0x69) 的术士职业索引是 7，而 language.dat 里只有 7 个职业名(0~6)。
+	// 若不补足项目，SetCurSel(7) 会失败并把当前选择置为 -1，保存时就会把 0xFF
+	// 写进 charClass —— 游戏随即认为人物非法（职业名缺失 + 人物加载不出来）。
+	EnsureClassList(character.charClass);
 	m_cbCharClass.SetCurSel(character.charClass);
 	m_bLadder = character.isLadder();
 	m_bExpansion = character.isExpansion();
@@ -194,7 +199,8 @@ void CDlgCharBasicInfo::UpdateUI(const CD2S_Struct& character)
 	m_dwExperience = character.PlayerStats.m_adwValue[0xD];
 	m_dwGoldInBody = character.PlayerStats.m_adwValue[0xE];
 	m_dwGoldInStash = character.PlayerStats.m_adwValue[0xF];
-	m_cbLevelAndExp.SetCurSel(m_uCharLevel);
+	// 等级/经验对照表的下拉项是「1..99」，索引比等级小 1，直接 SetCurSel(level) 会错位一行
+	m_cbLevelAndExp.SetCurSel(m_uCharLevel > 0 ? (int)m_uCharLevel - 1 : 0);
 
 	::CopyMemory(m_bSkills, character.Skills.bSkillLevel, sizeof(m_bSkills));
 	//更新最大Gold数量
@@ -241,15 +247,27 @@ BOOL CDlgCharBasicInfo::GatherData(CD2S_Struct& character)
 	// 	MessageBox(::theApp.MsgBoxInfo(3),::theApp.MsgError(),MB_ICONERROR);
 	//	return FALSE;
 	//}
-	character.charClass = m_cbCharClass.GetCurSel();
+	// 职业下拉框取不到有效选择时（GetCurSel() == -1），必须保留原存档里的职业，
+	// 绝不能把 -1(0xFF) 写进 charClass，否则游戏会判定人物非法。
+	int iSelClass = m_cbCharClass.GetCurSel();
+	if (iSelClass < 0)
+		iSelClass = character.charClass;
+	character.charClass = BYTE(iSelClass & 0xFF);
 	m_bLadder ? character.charType |= 0x40 : character.charType &= ~0x40;
 	m_bExpansion ? character.charType |= 0x20 : character.charType &= ~0x20;
 	m_bHardcore ? character.charType |= 4 : character.charType &= ~4;
 	m_bDiedBefore ? character.charType |= 8 : character.charType &= ~8;
 	//character.charTitle
 	character.dwTime = DWORD(m_tTime.GetTime());
-	::ZeroMemory(character.Town, sizeof(character.Town));
-	(character.Town)[m_cbLastDifficult.GetCurSel()] = 0x80 + m_cbLastACT.GetCurSel();
+	// 难度/幕下拉框同理，取不到有效索引时退回到 0/0（原存档若为空也保持空）
+	{
+		int iDiff = m_cbLastDifficult.GetCurSel();
+		int iAct = m_cbLastACT.GetCurSel();
+		if (iDiff >= 0 && iDiff < 3) {
+			::ZeroMemory(character.Town, sizeof(character.Town));
+			(character.Town)[iDiff] = 0x80 + (iAct >= 0 ? iAct : 0);
+		}
+	}
 	character.PlayerStats.m_adwValue[0] = m_dwStrength;
 	character.PlayerStats.m_adwValue[1] = m_dwEnergy;
 	character.PlayerStats.m_adwValue[2] = m_dwDexterity;
@@ -360,6 +378,29 @@ void CDlgCharBasicInfo::RefreshUI(void)
 			m_dlgTabPage[i]->MoveWindow(rect);
 }
 
+CString CDlgCharBasicInfo::ExtraClassName(int index)
+{
+	if (index == 7)		// 3.2 RotW 新增职业
+		return _T("术士 (Warlock)");
+	CString s;
+	s.Format(_T("Class %d"), index);
+	return s;
+}
+
+// 保证职业下拉框至少有 maxIndex+1 项。
+// language.dat 里只有 7 个职业名(0~6)，而 0x69 存档的术士是职业 7；
+// 缺项会导致 SetCurSel 失败、GetCurSel 返回 -1，保存时把 0xFF 写进 charClass。
+void CDlgCharBasicInfo::EnsureClassList(int maxIndex)
+{
+	if (maxIndex < 0 || maxIndex > 0xFF)
+		return;
+	int count = m_cbCharClass.GetCount();
+	if (count < (int)::theApp.CLASS_NAME_SIZE)	// 控件尚未填充，交由 LoadText 处理
+		return;
+	for (int i = count; i <= maxIndex; ++i)
+		m_cbCharClass.AddString(ExtraClassName(i));
+}
+
 void CDlgCharBasicInfo::LoadText(void)
 {
 	TCITEM tci;
@@ -375,6 +416,8 @@ void CDlgCharBasicInfo::LoadText(void)
 	m_cbCharClass.ResetContent();
 	for (UINT i = 0; i < ::theApp.CLASS_NAME_SIZE; ++i)
 		m_cbCharClass.AddString(::theApp.ClassName(i));
+	if (sel >= (int)::theApp.CLASS_NAME_SIZE)	// 0x69 术士等 language.dat 里没有的职业
+		EnsureClassList(sel);
 	m_cbCharClass.SetCurSel(sel);
 
 	sel = m_cbLastDifficult.GetCurSel();

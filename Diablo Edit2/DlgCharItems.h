@@ -87,7 +87,7 @@ class CDlgCharItems : public CCharacterDialogBase
 	static const int INFO_WINDOW_LEFT = 50;		//左边悬浮窗的位置X
 	static const int INFO_WINDOW_RIGHT = 550;	//右边悬浮窗的位置X
 	std::unique_ptr<CDlgSuspend> m_pDlgItemInfo;//显示物品信息的悬浮窗口
-	BOOL m_bNotShowItemInfoDlg;					//是否隐藏物品信息悬浮窗
+	BOOL m_bNotShowItemInfoDlg = FALSE;			//是否隐藏物品信息悬浮窗
 	CSliderCtrl m_scTrasparent;					//属性悬浮窗的透明度
 	void ShowItemInfoDlg(const CD2Item * pItem, int x, int gems);	//显示/隐藏(pItem = 0)物品信息悬浮窗口。x用来选择窗口位置，gems为镶嵌宝石数量
 
@@ -95,7 +95,7 @@ class CDlgCharItems : public CCharacterDialogBase
 	int m_iSelectedItemIndex = -1;		//选中的物品在m_vItemViews中的索引
 	int m_iSelectedSocketIndex = -1;	//选中的物品镶嵌在孔里时，对应在m_vItemViews中的索引
 	int m_iPickedItemIndex = -1;		//当前鼠标拿起的物品在m_vItemViews中的索引
-	HCURSOR m_hCursor;					//鼠标
+	HCURSOR m_hCursor = NULL;			//鼠标
 	CPoint m_pMouse;					//鼠标位置
 	CItemView & SelectedParentItemView();//当前选中的父物品视图
 	CItemView & SelectedItemView();		//当前选中的物品视图
@@ -132,6 +132,10 @@ public:
 	BOOL GatherData(CD2S_Struct & character);
 	void ResetAll();
 	void LoadText(void);	//加载控件的字符串内容
+	//诊断用: 导出每个物品视图最终解析到的网格位置/尺寸/位图索引
+	void ProbeDump() const;
+	//诊断用: 模拟鼠标悬停在指定物品上, 并把悬浮窗文字导到 stderr
+	void ProbeHover(int itemIndex);
 protected:
 	virtual void DoDataExchange(CDataExchange* pDX);    // DDX/DDV 支持
 private:

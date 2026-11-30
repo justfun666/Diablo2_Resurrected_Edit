@@ -13,8 +13,9 @@ public:
 // 对话框数据
 	enum { IDD = IDD_DIALOG_Suspend };
 //自定义类型
-private:
+public:
 	typedef std::pair<BYTE,CString>	__MsgType;	//<字体颜色,内容>
+private:
 //自定义数据
 	static const COLORREF FONT_COLOR[];			//字体颜色
 	static const LONG HEIGHT_PER_LINE = 20;		//每行字的高度
@@ -29,6 +30,8 @@ private:
 public:
 	LONG GetItemInfo(const CD2Item * pItem, int iGems);		//读取物品属性并显示，返回窗体的高度。iGems为镶嵌宝石数量
 	const CD2Item * GetItemPtr() const{return m_pItem;}
+	//诊断用: 读出已生成的悬浮窗文字(颜色,内容)
+	const std::vector<__MsgType> & ProbeMessages() const { return m_sItemMsg; }
 protected:
 	virtual void DoDataExchange(CDataExchange* pDX);    // DDX/DDV 支持
 

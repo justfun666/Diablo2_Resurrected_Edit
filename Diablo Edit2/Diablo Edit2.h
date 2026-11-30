@@ -34,12 +34,17 @@ public:
 public:
 	virtual BOOL InitInstance();
 	virtual int ExitInstance();
+	// 兜底：任何消息处理里逃出来的异常（最常见的是 CFileException，例如存档只读/被占用/
+	// 路径不存在）都不再让程序直接闪退，而是提示用户后继续运行。
+	virtual LRESULT ProcessWndProcException(CException* e, const MSG* pMsg);
 
 // 实现
 	afx_msg void OnAppAbout();
 	DECLARE_MESSAGE_MAP()
 // 自定义成员
 public:
+	// Test harness helper: load only the data resources, no GUI.
+	BOOL TestLoadResources() { return ReadLangRes() && ReadItemRes() && ReadPropRes() && ReadNewChar(); }
 	static const UINT CLASS_NAME_SIZE = 7;					//角色数量
 	static const UINT CLASS_SKILL_TAB_SIZE = 3;				//每种角色技能树数量
 	static const UINT CLASS_SKILL_NAME_SIZE = 30;			//每种角色技能数量
@@ -123,7 +128,10 @@ public:
 	const std::vector<std::vector<CItemMetaData>> ItemCatagories() const { return m_vItemMetaData; }
 	const CItemMetaData * ItemMetaData(DWORD typeID) const;	//如果没有,返回0
 	const CPropertyMetaDataItem& PropertyMetaData(DWORD version, UINT index) const {
-		ASSERT(index < m_vPropertyMetaData.size());
+		// 3.2 RotW can carry property IDs beyond the 2.6 catalog; stay in bounds.
+		static const CPropertyMetaDataItem unknown;
+		if (index >= m_vPropertyMetaData.size())
+			return unknown;
 		return m_vPropertyMetaData[index].findData(version);
 	}
 	const CD2S_Struct & NewCharacter() const { return m_stNewCharacter; }	//返回新建人物模板
@@ -179,15 +187,25 @@ private:
 	BOOL ReadPropRes();		//从资源文件里读取属性数据
 	BOOL ReadNewChar();		//从资源里读取新建人物模板
 	const CString & String(UINT index) const {
-		ASSERT(index < m_saLanguage[m_nLangIndex].size());
-		return m_saLanguage[m_nLangIndex][index];
+		// 存档里可能出现语言库尚未收录的索引（例如 RotW 新增的暗金/套装/物品），
+		// 越界读取会直接访问非法内存导致闪退，这里统一做保护。
+		static const CString sEmpty;
+		if (m_nLangIndex < 0 || (size_t)m_nLangIndex >= m_saLanguage.size())
+			return sEmpty;
+		const auto & v = m_saLanguage[m_nLangIndex];
+		if ((size_t)index >= v.size())
+			return sEmpty;
+		return v[index];
 	}
 	UINT SectionSize(LangSection section) const {
 		ASSERT(m_aLangBases[section - 1] >= m_aLangBases[section]);
 		return m_aLangBases[section - 1] - m_aLangBases[section];
 	}
 	UINT SectionToIndex(LangSection section, UINT index) const {
-		ASSERT(index < SectionSize(section));
+		// 索引超出本段时返回一个必定越界的值，由 String() 统一兜底成空串，
+		// 避免“取到相邻段的字符串”或越界读内存（RotW 新增的套装/暗金名字就是这种情况）。
+		if (index >= SectionSize(section))
+			return UINT(-1);
 		return index + m_aLangBases[section];
 	}
 };

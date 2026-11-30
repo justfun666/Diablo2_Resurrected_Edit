@@ -90,7 +90,7 @@ LONG CDlgSuspend::GetItemInfo(const CD2Item * pItem, int iGems)
 		auto & meta = pItem->MetaData();
 		BYTE quality = pItem->Quality();
 		BYTE color = (meta.IsUnique ? UNIQUE : (meta.IsCraft ? CRAFT : (quality <= 3 ? (pItem->bEthereal ? GRAY : WHITE) : quality - 3)));
-		__Tokens name{ ::theApp.ItemName(meta.NameIndex) };
+		__Tokens name{ pItem->BaseName() };	// 统一入口: RotW 新物品无语言词条时用内置名
 		if (!pItem->bSimple) {
 			ASSERT(1 <= quality && quality <= 8);
 			ASSERT(pItem->pItemInfo->pExtItemInfo.exist());

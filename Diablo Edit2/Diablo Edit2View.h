@@ -59,6 +59,8 @@ private:
 	BOOL ReadD2sFile(const CString & path);
 	BOOL WriteD2sFile(const CString & path);
 public:
+	BOOL LoadCharacter(const CString & path);			// 打开存档（供命令行 --open= 使用）
+public:
 	afx_msg void OnFileNew();
 	afx_msg void OnFileOpen();
 	afx_msg void OnFileSave();

@@ -36,6 +36,10 @@ private:
 	CString m_sVersion;
 	CString m_sName;
 	CComboBox m_cbCharClass;
+	// RotW 3.2 新增职业(术士, id=7)不在 language.dat 里，需要单独补足下拉框项目，
+	// 否则 SetCurSel/GetCurSel 会返回 -1 并把 0xFF 写进存档的 charClass 字节。
+	void	EnsureClassList(int maxIndex);
+	static CString ExtraClassName(int index);
 	BOOL m_bLadder;
 	BOOL m_bExpansion;
 	BOOL m_bHardcore;

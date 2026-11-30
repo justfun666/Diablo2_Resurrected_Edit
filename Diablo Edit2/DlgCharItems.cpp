@@ -338,10 +338,16 @@ int CItemView::GemCount() const {
 const CD2Item & CItemView::UpdateItem(std::vector<CItemView> & vItemViews) {
 	//update position
 	const auto t = PositionToItem(iPosition, iGridX, iGridY);
-	Item.iLocation = get<0>(t);
+	const int newLoc = get<0>(t);
+	// 装备位(loc==1)不使用 column/row: 保留存档里的原始残留值,
+	// 避免"打开→保存"就把这些字节改掉(会连带改变 CRC, 看起来像存档被篡改)。
+	const BOOL keepGrid = (1 == newLoc && 1 == Item.iLocation);
+	Item.iLocation = newLoc;
 	Item.iPosition = get<1>(t);
-	Item.iColumn = get<2>(t);
-	Item.iRow = get<3>(t);
+	if (!keepGrid) {
+		Item.iColumn = get<2>(t);
+		Item.iRow = get<3>(t);
+	}
 	Item.iStoredIn = get<4>(t);
 	//update gems
 	Item.aGemItems.clear();
@@ -467,6 +473,7 @@ IMPLEMENT_DYNAMIC(CDlgCharItems, CCharacterDialogBase)
 
 CDlgCharItems::CDlgCharItems(CWnd* pParent /*=NULL*/)
     : CCharacterDialogBase(CDlgCharItems::IDD, pParent)
+	, m_bNotShowItemInfoDlg(FALSE)
 {
 	//鼠标
 	m_hCursor = ::LoadCursor(0, IDC_ARROW);
@@ -689,6 +696,49 @@ static void DrawGrid(CPaintDC & dc, const CRect & rect, int intervalX = 0, int i
 	for (int y = rect.top; y <= rect.bottom; y += intervalY) {
 		dc.MoveTo(rect.left, y);
 		dc.LineTo(rect.right, y);
+	}
+}
+
+void CDlgCharItems::ProbeDump() const {
+	// 输出到 stderr, 由 harness 负责重定向
+	FILE* f = stderr;
+	_ftprintf(f, _T("[probe] GRID_WIDTH_SCALED=%d views=%u grids=%u\n"),
+		GRID_WIDTH_SCALED, (unsigned)m_vItemViews.size(), (unsigned)m_vGridView.size());
+	for (size_t i = 0; i < m_vGridView.size(); ++i) {
+		const auto& g = m_vGridView[i];
+		_ftprintf(f, _T("[grid] #%02u rect=(%d,%d)-(%d,%d) vis=%d en=%d\n"),
+			(unsigned)i, g.Rect.left, g.Rect.top, g.Rect.right, g.Rect.bottom,
+			(int)g.Visible(), (int)g.Enable());
+	}
+	for (size_t i = 0; i < m_vItemViews.size(); ++i) {
+		const auto& v = m_vItemViews[i];
+		CPoint p = GetItemPositionXY(v);
+		CSize sz = v.ViewSize();
+		_ftprintf(f, _T("[item] #%02u pos=%d grid=(%d,%d) size=%dx%d draw=(%d,%d) %dx%d pic=%d\n"),
+			(unsigned)i, (int)v.iPosition, v.iGridX, v.iGridY,
+			v.iGridWidth, v.iGridHeight, p.x, p.y, sz.cx, sz.cy,
+			(int)v.nPicRes);
+	}
+}
+
+void CDlgCharItems::ProbeHover(int itemIndex) {
+	FILE* f = stderr;
+	if (itemIndex < 0 || itemIndex >= (int)m_vItemViews.size()) {
+		_ftprintf(f, _T("[hover] invalid index %d\n"), itemIndex);
+		return;
+	}
+	const auto& v = m_vItemViews[itemIndex];
+	CPoint p = GetItemPositionXY(v);
+	// 悬浮窗实际用的是鼠标位置, 这里直接调用绘制入口
+	ShowItemInfoDlg(&v.Item, p.x, v.GemCount());
+	_ftprintf(f, _T("[hover] item#%d name=[%s] m_bNotShow=%d dlg=%p\n"),
+		itemIndex, (LPCWSTR)v.ItemName(), (int)m_bNotShowItemInfoDlg,
+		(void*)m_pDlgItemInfo.get());
+	if (m_pDlgItemInfo) {
+		const auto& msgs = m_pDlgItemInfo->ProbeMessages();
+		_ftprintf(f, _T("[hover] %u lines:\n"), (unsigned)msgs.size());
+		for (auto& m : msgs)
+			_ftprintf(f, _T("   (%u) %s\n"), (unsigned)m.first, (LPCWSTR)m.second);
 	}
 }
 
